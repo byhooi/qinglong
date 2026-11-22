@@ -3,8 +3,8 @@
 name: V2EX 每日签到
 定时规则
 cron: 15 8 * * *
-version: v2.1.2
-updated: 2026-11-12
+version: v2.1.3
+updated: 2026-11-22
 """
 
 """
@@ -33,6 +33,8 @@ V2EX 每日签到脚本
 领取请求发了但没确认到账，一律按失败上报 —— 宁可误报失败，也不要谎报成功。
 
 版本变更:
+  v2.1.3 (2026-11-22) 「未找到签到入口」时输出页面线索; 兼容表单式领取入口;
+                      补全「登录奖励已领取」类文案
   v2.1.2 (2026-11-12) 余额只配到部分币种时输出原文片段，便于区分「该项为 0 不渲染」
                       与「配对失败」
   v2.1.1 (2026-11-12) 余额解析改为按币种图标配对，修复通知里余额行消失;
@@ -43,8 +45,8 @@ V2EX 每日签到脚本
   v1.x                旧版，success 恒为 True 且会把 /signout 当签到入口
 """
 
-VERSION = "2.1.2"
-BUILD = "2026-11-12.2"
+VERSION = "2.1.3"
+BUILD = "2026-11-22.1"
 
 import json
 import os
@@ -118,8 +120,10 @@ DEFAULT_HEADERS = {
 # 只在「今日已领取」时出现的文案。宁可窄也不能宽:
 # 「已连续登录」未签到时同样存在，「已领取」这类半截文案容易撞到别的任务。
 CLAIMED_MARKERS = (
+    "登录奖励已领取",
     "每日登录奖励已领取",
     "今日的登录奖励已领取",
+    "今日登录奖励已领取",
     "daily login reward has been claimed",
 )
 # 领取成功后 V2EX 会直接给出这句
@@ -135,6 +139,9 @@ LOGIN_MARKERS = ("你要查看的页面需要先登录", "you need to sign in fi
 # 必须带完整路径：真实页面里还有 /signout?once= 和 /settings/night/toggle?once=，
 # 用宽松的 once=\d+ 会抓到登出/夜间模式的 token。
 REDEEM_PATTERN = re.compile(r"/mission/daily/redeem\?once=[A-Za-z0-9_%.-]+")
+# 新版可能把按钮做成表单: <form action="/mission/daily/redeem"> + <input type="hidden" name="once" value="...">
+REDEEM_ONCE_INPUT_PATTERN = re.compile(r"<input\b[^>]*\bname=[\"']?once[\"']?[^>]*>", re.I)
+ONCE_VALUE_PATTERN = re.compile(r"\bvalue=[\"']?([A-Za-z0-9_%.-]+)[\"']?", re.I)
 # 余额区真实结构 (HAR 确认):
 #   <div id="money"><a href="/balance" class="balance_area" style="">1 <img alt="G" /> 93 ...</a></div>
 # 类名挂在 <a> 上且没有 bigger；旧版是 <div class="balance_area bigger">，两种都收。
@@ -200,6 +207,23 @@ def strip_tags(html: str) -> str:
 def excerpt(text: str, limit: int = 300) -> str:
     """截取页面摘要用于日志排查，避免刷屏。"""
     return normalize_text(text)[:limit]
+
+
+def diagnose_missing_entry(html: str, text: str) -> None:
+    """没找到领取入口时，把能说明问题的线索一次性打出来。
+
+    「未找到签到入口」有三种完全不同的成因：领取入口改版、页面根本不是
+    daily 页、或者其实已经领过但页面文案变了。不打印线索就只能靠猜。
+    """
+    print(f"页面长度: {len(html)} 字符")
+    for keyword in ("daily/redeem", "once=", "奖励", "领取", "每日登录"):
+        print(f"  命中 {keyword}: {html.count(keyword)}")
+    print(f"  页面文本摘要: {excerpt(text, 400)}")
+    if DEBUG:
+        for keyword in ("daily/redeem", "奖励"):
+            index = html.find(keyword)
+            if index >= 0:
+                print(f"  [{keyword}] 原文片段: {excerpt(html[max(0, index - 200): index + 400], 600)}")
 
 
 def parse_cookie(cookie_text: str) -> dict[str, str]:
@@ -452,6 +476,13 @@ class V2EXClient:
 
         matched = REDEEM_PATTERN.search(html)
         redeem_path = matched.group(0).replace("&amp;", "&") if matched else ""
+        if not redeem_path and "/mission/daily/redeem" in html:
+            # 表单版入口：action 指向 redeem，once 在 hidden input 里
+            for tag in REDEEM_ONCE_INPUT_PATTERN.findall(html):
+                value = ONCE_VALUE_PATTERN.search(tag)
+                if value:
+                    redeem_path = f"/mission/daily/redeem?once={value.group(1)}"
+                    break
 
         streak = STREAK_PATTERN.search(text)
         return DailyState(
@@ -555,6 +586,7 @@ class V2EXClient:
             )
 
         if not state.redeem_path:
+            diagnose_missing_entry(daily_html, state.text)
             return AccountResult(
                 account_name=self.account.account_name,
                 success=False,
