@@ -3,7 +3,7 @@
 name: V2EX 每日签到
 定时规则
 cron: 15 8 * * *
-version: v2.1.3
+version: v2.1.4
 updated: 2026-11-22
 """
 
@@ -33,6 +33,8 @@ V2EX 每日签到脚本
 领取请求发了但没确认到账，一律按失败上报 —— 宁可误报失败，也不要谎报成功。
 
 版本变更:
+  v2.1.4 (2026-11-22) 识别两步验证页，不再把 2FA 误报成「未找到签到入口」;
+                      并打印 2FA 表单结构便于判断能否自动通过
   v2.1.3 (2026-11-22) 「未找到签到入口」时输出页面线索; 兼容表单式领取入口;
                       补全「登录奖励已领取」类文案
   v2.1.2 (2026-11-12) 余额只配到部分币种时输出原文片段，便于区分「该项为 0 不渲染」
@@ -45,8 +47,8 @@ V2EX 每日签到脚本
   v1.x                旧版，success 恒为 True 且会把 /signout 当签到入口
 """
 
-VERSION = "2.1.3"
-BUILD = "2026-11-22.1"
+VERSION = "2.1.4"
+BUILD = "2026-11-22.2"
 
 import json
 import os
@@ -134,6 +136,10 @@ CLAIM_SUCCESS_MARKERS = (
 # V2EX 偶发要求再点一次才真正入账
 RECLICK_MARKERS = ("请重新点击一次以领取每日登录奖励",)
 LOGIN_MARKERS = ("你要查看的页面需要先登录", "you need to sign in first")
+# 会话失效时 V2EX 会把 /mission/daily 送到两步验证页，页面里既没有签到内容也没有登录提示，
+# 不单独认出来就会误报成「未找到签到入口」或「页面结构变化」。
+TWO_FACTOR_MARKERS = ("两步验证", "two-step verification", "two-factor authentication")
+TWO_FACTOR_PATH = "/2fa"
 
 # once 值不一定是纯数字，按 [A-Za-z0-9_%.-] 收。
 # 必须带完整路径：真实页面里还有 /signout?once= 和 /settings/night/toggle?once=，
@@ -188,6 +194,7 @@ class DailyState:
     """每日任务页面的解析结果。"""
 
     requires_login: bool
+    requires_2fa: bool
     already_claimed: bool
     redeem_path: str
     streak_days: str
@@ -207,6 +214,18 @@ def strip_tags(html: str) -> str:
 def excerpt(text: str, limit: int = 300) -> str:
     """截取页面摘要用于日志排查，避免刷屏。"""
     return normalize_text(text)[:limit]
+
+
+def diagnose_two_factor(html: str) -> None:
+    """打印两步验证页的表单结构，便于判断能不能让脚本自动过 2FA。"""
+    title = re.search(r"<title>([^<]+)</title>", html, re.I)
+    print(f"页面标题: {normalize_text(title.group(1))[:80] if title else '未知'}")
+    inputs = re.findall(r"<input\b[^>]*>", html, re.I)
+    print(f"表单字段: {len(inputs)} 个")
+    for tag in inputs[:10]:
+        print(f"  {excerpt(tag, 160)}")
+    form = re.search(r"<form\b[^>]*>", html, re.I)
+    print(f"表单 action: {excerpt(form.group(0), 160) if form else '未找到'}")
 
 
 def diagnose_missing_entry(html: str, text: str) -> None:
@@ -472,6 +491,9 @@ class V2EXClient:
         requires_login = urlparse(url).path.rstrip("/") == "/signin" or any(
             marker in lowered for marker in LOGIN_MARKERS
         )
+        requires_2fa = urlparse(url).path.rstrip("/") == TWO_FACTOR_PATH or any(
+            marker in lowered for marker in TWO_FACTOR_MARKERS
+        )
         already_claimed = any(marker in lowered for marker in CLAIMED_MARKERS)
 
         matched = REDEEM_PATTERN.search(html)
@@ -487,6 +509,7 @@ class V2EXClient:
         streak = STREAK_PATTERN.search(text)
         return DailyState(
             requires_login=requires_login,
+            requires_2fa=requires_2fa,
             already_claimed=already_claimed,
             redeem_path=redeem_path,
             streak_days=streak.group(1) if streak else "",
@@ -574,6 +597,17 @@ class V2EXClient:
                 message="Cookie 已失效或未登录，请重新抓取 V2EX Cookie",
             )
 
+        # 两步验证页：签到内容根本不在页面上，先单独报，别误归因到「页面结构变化」
+        if state.requires_2fa:
+            print("落到两步验证页，当前会话需重新完成 2FA")
+            diagnose_two_factor(daily_html)
+            return AccountResult(
+                account_name=self.account.account_name,
+                success=False,
+                message="需要两步验证登录：请在浏览器完成 2FA 后重新抓取 Cookie",
+                username=self.get_username(daily_html) or self.account.account_name,
+            )
+
         username = self.get_username(daily_html)
 
         if state.already_claimed:
@@ -647,11 +681,11 @@ class V2EXClient:
             marker in text for text in claim_texts for marker in CLAIM_SUCCESS_MARKERS
         ) or verify_state.already_claimed
 
-        if verify_state.requires_login:
+        if verify_state.requires_login or verify_state.requires_2fa:
             return AccountResult(
                 account_name=self.account.account_name,
                 success=False,
-                message="签到后登录态失效，请重新抓取 V2EX Cookie",
+                message="签到后登录态失效（需重新登录或过 2FA），请重新抓取 V2EX Cookie",
             )
 
         if not confirmed:
