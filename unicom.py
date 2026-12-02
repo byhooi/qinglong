@@ -67,6 +67,7 @@ v1.1.1:
 
 3. 特殊功能设置:
    export UNICOM_GRAB_AMOUNT="5"          : (可选) 抢兑面额 (默认5，自动匹配含"5元"或"5话费"的奖品)
+   export UNICOM_RUN_GRAB_COUPON="1"      : (可选) 抢兑开关, 1/true=开启, 0/false=关闭, 优先级高于脚本内 run_grab_coupon
    export UNICOM_TEST_MODE="query"        : (可选) 仅查询模式，跳过任务执行只查询资产
    export UNICOM_AH_FRIDAY_AMOUNT="50"    : (可选) 安徽超级星期五抢红包面额 (如50=抢50元红包, 不填则不执行)
 
@@ -152,6 +153,14 @@ globalConfig = {
     # --- 2. 设备ID配置 ---
     "refresh_device_id": False,   # False:使用缓存ID, True:强制刷新
 }
+
+# 环境变量覆盖抢兑开关: UNICOM_RUN_GRAB_COUPON=1/0 (优先级高于 globalConfig)
+_grab_coupon_env = os.environ.get("UNICOM_RUN_GRAB_COUPON", "").strip().lower()
+if _grab_coupon_env in ("1", "true", "yes", "on"):
+    globalConfig["sign_config"]["run_grab_coupon"] = True
+elif _grab_coupon_env in ("0", "false", "no", "off"):
+    globalConfig["sign_config"]["run_grab_coupon"] = False
+
 COMMON_CONSTANTS = {
     "UA": "Dalvik/2.1.0 (Linux; U; Android 12; Mi 10 Pro MIUI/21.11.3);unicom{version:android@11.0802}",
     "MARKET_UA": "Dalvik/2.1.0 (Linux; U; Android 12; Mi 10 Pro MIUI/21.11.3);unicom{version:android@11.0802}",
